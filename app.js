@@ -4,7 +4,7 @@ const DEF={workdays:[6,0,1,2,3,4],holidays:[],roundStep:1,roundMode:'nearest',gr
 const DN=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
 let S={...DEF},EMP=[],ATT=[],tab='dash',idle,fails=0,lockUntil=0,clockMsg='',rep={emp:'all',type:'month',ref:'',from:'',to:'',detail:null},attDate='',admin=false;
 const DB=(()=>{let db;const tx=(s,m,f)=>new Promise((ok,no)=>{const t=db.transaction(s,m),r=f(t.objectStore(s));t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>no(t.error)});
-return{open:()=>new Promise((ok,no)=>{const q=indexedDB.open('egyrack',1);q.onupgradeneeded=()=>{const d=q.result;d.createObjectStore('emp',{keyPath:'id',autoIncrement:true});d.createObjectStore('att',{keyPath:'key'});d.createObjectStore('audit',{keyPath:'id',autoIncrement:true});d.createObjectStore('meta',{keyPath:'k'})};q.onsuccess=()=>{db=q.result;ok()};q.onerror=()=>no(q.error)}),
+return{open:()=>new Promise((ok,no)=>{const q=indexedDB.open('egyrack',2);q.onupgradeneeded=()=>{const d=q.result,mk=(n,o)=>{if(!d.objectStoreNames.contains(n))d.createObjectStore(n,o)};mk('emp',{keyPath:'id',autoIncrement:true});mk('att',{keyPath:'key'});mk('audit',{keyPath:'id',autoIncrement:true});mk('meta',{keyPath:'k'});mk('photo',{keyPath:'key'})};q.onsuccess=()=>{db=q.result;ok()};q.onerror=()=>no(q.error)}),
 all:s=>tx(s,'readonly',o=>o.getAll()),get:(s,k)=>tx(s,'readonly',o=>o.get(k)),put:(s,v)=>tx(s,'readwrite',o=>o.put(v)),del:(s,k)=>tx(s,'readwrite',o=>o.delete(k)),clear:s=>tx(s,'readwrite',o=>o.clear())}})();
 const gm=async k=>(await DB.get('meta',k))?.v,sm=(k,v)=>DB.put('meta',{k,v});
 const sha=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -23,6 +23,14 @@ async function clockCheck(){const now=Date.now(),last=await gm('lastSeen');
  else if(last&&now-last>10*864e5){clockMsg='⚠ قفزة كبيرة في ساعة الجهاز للأمام ('+Math.round((now-last)/864e5)+' يوم).';await aud('clock_jump',{last:wall(last)},{now:wall(now)},'قفزة مشبوهة')}
  else if(!last||now>=last)clockMsg='';
  if(!last||now>last)await sm('lastSeen',now)}
+// ---------- كاميرا الحضور ----------
+function enc(src,sw,sh){const w=320,h=Math.round(sh*w/sw),c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.drawImage(src,0,0,w,h);x.font='bold 13px sans-serif';x.fillStyle='#fff';x.shadowColor='#000';x.shadowBlur=4;x.fillText(wall(Date.now()),6,h-8);return c.toDataURL('image/jpeg',.6)}
+function takePhoto(name){return new Promise(async res=>{let stream;const done=r=>{stream&&stream.getTracks().forEach(t=>t.stop());modal('');res(r)};window.__ph=done;
+ const box=h=>$('#m').innerHTML='<div class="mb"><div class="md"><h3>'+E(name)+' — صورة الحضور</h3>'+h+'<button class="btn rd" onclick="__ph(null)">إلغاء</button></div></div>';
+ const fb=()=>{box('<p>اضغط لفتح الكاميرا والتقاط صورة</p><input id="fi" type="file" accept="image/*" capture="user">');$('#fi').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>done(enc(im,im.width,im.height));im.onerror=()=>done(null);im.src=URL.createObjectURL(f)}};
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false})}catch(e){return fb()}
+ box('<video id="cam" autoplay playsinline muted style="width:100%;border-radius:12px;background:#000;transform:scaleX(-1)"></video><button class="big g" onclick="A.snap()">📷 التقاط وتسجيل الحضور</button>');
+ const vd=$('#cam');vd.srcObject=stream;A.snap=()=>{if(!vd.videoWidth)return toast('انتظر ظهور الكاميرا','err');done(enc(vd,vd.videoWidth,vd.videoHeight))}})}
 // ---------- شاشة الموظفين ----------
 function viewEmp(){admin=false;clearTimeout(idle);
  $('#app').innerHTML=`<div class="top"><div class="logo">EGY <b>RACK</b></div><div id="clk"></div></div>${clockMsg?`<div class="warn">${clockMsg}</div>`:''}
@@ -37,11 +45,12 @@ async stat(){ATT=await DB.all('att');const id=+v('sel'),d=today(),r=ATT.find(a=>
 async punch(k){const id=+v('sel');if(!id)return toast('اختر اسمك أولاً','err');await clockCheck();ATT=await DB.all('att');
  const now=Date.now(),d=today(),ex=ATT.find(a=>a.key===id+'|'+d),op=openRec(id,d);
  if(k==='in'){if(ex)return toast('⚠ سجلت حضورك اليوم بالفعل','err');if(op)return toast('يوجد انصراف غير مسجل من يوم سابق. راجع المدير','err');
-  await DB.put('att',{key:id+'|'+d,empId:id,date:d,in:now,out:null});toast('✔ تم تسجيل الحضور '+hm(now))}
+  const ph=await takePhoto(EMP.find(e=>e.id===id)?.name);if(!ph)return toast('لم يُسجل الحضور: الصورة مطلوبة','err');if(await DB.get('att',id+'|'+d))return toast('⚠ سجلت حضورك اليوم بالفعل','err');const t=Date.now();await DB.put('photo',{key:id+'|'+d,img:ph});await DB.put('att',{key:id+'|'+d,empId:id,date:d,in:t,out:null,photo:true});toast('✔ تم تسجيل الحضور '+hm(t))}
  else{let r;if(ex){if(ex.out)return toast('⚠ سجلت انصرافك اليوم بالفعل','err');r=ex}else{r=ATT.find(a=>a.empId===id&&a.date===Calc.addDays(d,-1)&&!a.out);if(!r)return toast('⚠ لا يمكن الانصراف دون تسجيل حضور','err')}
   if(now<=r.in)return toast('وقت الجهاز أقدم من الحضور. راجع المدير','err');r.out=now;await DB.put('att',r);toast('✔ تم تسجيل الانصراف '+hm(now))}
  A.stat();if(clockMsg)viewEmp()},
 close:()=>modal(''),
+async photo(k){const p=await DB.get('photo',k);modal(p?`<img src="${p.img}" style="width:100%;border-radius:12px"><button class="btn rd" style="width:100%" onclick="A.close()">إغلاق</button>`:'<p>لا توجد صورة</p>')},
 async admin(){const p=await gm('pin');modal(`<h3>${p?'دخول المدير':'تعيين رقم سري جديد (4 أرقام أو أكثر)'}</h3><input id="pin" type="password" inputmode="numeric" autofocus placeholder="الرقم السري"><button class="btn" style="width:100%" onclick="A.pinGo()">${p?'دخول':'حفظ ودخول'}</button>`)},
 async pinGo(){const p=await gm('pin'),x=v('pin');if(Date.now()<lockUntil)return toast('محاولات كثيرة. انتظر دقيقة','err');
  if(!p){if(!/^\d{4,}$/.test(x))return toast('الرقم السري 4 أرقام على الأقل','err');await sm('pin',await sha('egy:'+x));await aud('pin_set',null,null,'تعيين أول رقم سري')}
@@ -63,25 +72,25 @@ async saveEmp(id){const o={name:v('f_name').trim(),code:v('f_code').trim(),start
  modal('');await load();viewAdmin()},
 async toggle(id){const e=EMP.find(x=>x.id===id),s=e.status==='active'?'suspended':'active';await DB.put('emp',{...e,status:s});await aud('emp_status',e.status,s,e.name);await load();viewAdmin()},
 async delEmp(id){const e=EMP.find(x=>x.id===id);if(!confirm('⚠ حذف "'+e.name+'" سيحذف نهائياً كل سجلات حضوره التاريخية. الأفضل إيقافه بدلاً من الحذف. متابعة؟'))return;
- for(const a of ATT.filter(a=>a.empId===id))await DB.del('att',a.key);await DB.del('emp',id);await aud('emp_delete',e,null,'حذف موظف مع سجلاته');await load();viewAdmin()},
+ for(const a of ATT.filter(a=>a.empId===id)){await DB.del('att',a.key);await DB.del('photo',a.key)}await DB.del('emp',id);await aud('emp_delete',e,null,'حذف موظف مع سجلاته');await load();viewAdmin()},
 // ----- الحضور -----
 editAtt(id,d){const r=ATT.find(a=>a.key===id+'|'+d)||{};const e=EMP.find(x=>x.id===id);
  modal(`<h3>${E(e.name)} — ${d}</h3><label>الحضور</label><input id="a_in" type="datetime-local" value="${toLocal(r.in)}"><label>الانصراف</label><input id="a_out" type="datetime-local" value="${toLocal(r.out)}">
  <label>سبب التعديل (إلزامي)</label><input id="a_why"><button class="btn bl" onclick="A.saveAtt(${id},'${d}')">حفظ</button><button class="btn rd" onclick="A.saveAtt(${id},'${d}',1)">حذف السجل</button>`)},
 async saveAtt(id,d,del){const why=v('a_why').trim();if(!why)return toast('اكتب سبب التعديل','err');const key=id+'|'+d,old=ATT.find(a=>a.key===key)||null;
- if(del){if(!old)return;await DB.del('att',key);await aud('att_delete',old,null,why)}
+ if(del){if(!old)return;await DB.del('att',key);await DB.del('photo',key);await aud('att_delete',old,null,why)}
  else{const i=toTs(v('a_in')),o=toTs(v('a_out'));if(!i)return toast('وقت الحضور مطلوب','err');if(o&&o<=i)return toast('الانصراف يجب أن يكون بعد الحضور','err');
-  const n={key,empId:id,date:d,in:i,out:o};await DB.put('att',n);await aud('att_edit',old,n,why)}
+  const n={key,empId:id,date:d,in:i,out:o,photo:old?.photo};await DB.put('att',n);await aud('att_edit',old,n,why)}
  modal('');await load();viewAdmin()},
 // ----- الإعدادات -----
 async saveSet(){const wd=[0,1,2,3,4,5,6].filter(i=>$('#wd'+i).checked);S={...S,workdays:wd,roundStep:+v('rs')||1,roundMode:v('rm'),grace:+v('gr')||0};await sm('settings',S);await aud('settings',null,S,'تعديل الإعدادات');toast('تم الحفظ')},
 async addHol(){if(!v('h_d'))return;S.holidays=[...S.holidays,{d:v('h_d'),name:v('h_n')}];await sm('settings',S);viewAdmin()},
 async delHol(d){S.holidays=S.holidays.filter(h=>h.d!==d);await sm('settings',S);viewAdmin()},
-async backup(){const data={emp:await DB.all('emp'),att:await DB.all('att'),audit:await DB.all('audit'),meta:await DB.all('meta')},js=JSON.stringify(data);
+async backup(){const data={emp:await DB.all('emp'),att:await DB.all('att'),audit:await DB.all('audit'),meta:await DB.all('meta'),photo:await DB.all('photo')},js=JSON.stringify(data);
  dl('egyrack-backup-'+today()+'.json',JSON.stringify({app:'egyrack',v:1,created:Date.now(),sum:await sha(js),data}),'application/json');await sm('lastBackup',Date.now());toast('تم تنزيل النسخة الاحتياطية')},
 async restore(f){if(!f)return;try{const b=JSON.parse(await f.text());if(b.app!=='egyrack'||!b.data||b.sum!==await sha(JSON.stringify(b.data)))throw 0;
  if(!confirm('سيتم استبدال كل البيانات الحالية بالنسخة ('+b.data.emp.length+' موظف، '+b.data.att.length+' سجل حضور). متابعة؟'))return;
- for(const s of ['emp','att','audit','meta']){await DB.clear(s);for(const r of b.data[s])await DB.put(s,r)}await aud('restore',null,null,'استعادة نسخة احتياطية');location.reload()}catch{toast('ملف النسخة تالف أو غير صالح','err')}},
+ for(const s of ['emp','att','audit','meta','photo']){await DB.clear(s);for(const r of b.data[s]||[])await DB.put(s,r)}await aud('restore',null,null,'استعادة نسخة احتياطية');location.reload()}catch{toast('ملف النسخة تالف أو غير صالح','err')}},
 async demo(){const d=today();const ids=[];for(const [n,c,dy] of [['أحمد محمود','D1',300],['محمد علي','D2',360],['سيد حسن','D3',270]])ids.push(await DB.put('emp',{name:n,code:c,start:Calc.addDays(d,-14),daily:dy,baseHours:9,otF:1.5,lateF:1.5,absF:1,status:'active',demo:true}));
  for(let k=1;k<=12;k++){const dd=Calc.addDays(d,-k);ids.forEach((id,j)=>{if(!S.workdays.includes(Calc.dow(dd))||(k+j)%7===0)return;const base=Date.parse(dd+'T05:00:00Z'),h=9+[0,1,-1,0.5][(k+j)%4];DB.put('att',{key:id+'|'+dd,empId:id,date:dd,demo:true,in:base,out:base+h*36e5})})}
  await new Promise(r=>setTimeout(r,300));await load();viewAdmin();toast('تم تحميل بيانات تجريبية')},
@@ -110,7 +119,7 @@ async function vDash(){const d=today(),act=EMP.filter(e=>e.status==='active'),rs
 async function vEmps(){return `<div class="card"><input placeholder="🔍 بحث بالاسم أو الكود" oninput="document.querySelectorAll('#et tr').forEach(r=>r.hidden=!r.textContent.includes(this.value))"><button class="btn bl" onclick="A.empForm()">+ إضافة موظف</button>
  <div class="tw"><table id="et"><tr><th>الاسم</th><th>الكود</th><th>اليومية</th><th>الساعات</th><th>إضافي</th><th>عجز</th><th>غياب</th><th>الحالة</th><th></th></tr>${EMP.map(e=>`<tr><td>${E(e.name)}</td><td>${E(e.code)}</td><td>${fm(e.daily)}</td><td>${e.baseHours}</td><td>${e.otF}</td><td>${e.lateF}</td><td>${e.absF}</td><td>${e.status==='active'?'نشط':'موقوف'}</td>
  <td><button class="btn" onclick="A.empForm(${e.id})">تعديل</button><button class="btn o" onclick="A.toggle(${e.id})">${e.status==='active'?'إيقاف':'تفعيل'}</button><button class="btn rd" onclick="A.delEmp(${e.id})">حذف</button></td></tr>`).join('')}</table></div></div>`}
-async function vAtt(){attDate=attDate||today();return `<div class="card"><input type="date" value="${attDate}" onchange="attDate=this.value;viewAdmin()"><div class="tw"><table><tr><th>الموظف</th><th>حضور</th><th>انصراف</th><th></th></tr>${EMP.map(e=>{const r=ATT.find(a=>a.key===e.id+'|'+attDate);return `<tr><td>${E(e.name)}</td><td>${hm(r?.in)}</td><td>${hm(r?.out)}</td><td><button class="btn" onclick="A.editAtt(${e.id},'${attDate}')">${r?'تعديل':'إضافة'}</button></td></tr>`}).join('')}</table></div></div>`}
+async function vAtt(){attDate=attDate||today();return `<div class="card"><input type="date" value="${attDate}" onchange="attDate=this.value;viewAdmin()"><div class="tw"><table><tr><th>الموظف</th><th>حضور</th><th>انصراف</th><th>صورة</th><th></th></tr>${EMP.map(e=>{const r=ATT.find(a=>a.key===e.id+'|'+attDate);return `<tr><td>${E(e.name)}</td><td>${hm(r?.in)}</td><td>${hm(r?.out)}</td><td>${r?.photo?`<button class="btn o" onclick="A.photo('${e.id}|${attDate}')">عرض</button>`:'—'}</td><td><button class="btn" onclick="A.editAtt(${e.id},'${attDate}')">${r?'تعديل':'إضافة'}</button></td></tr>`}).join('')}</table></div></div>`}
 function range(){const r=rep.ref||today();let f,t;if(rep.type==='day')f=t=r;else if(rep.type==='week'){f=Calc.addDays(r,-((Calc.dow(r)+1)%7));t=Calc.addDays(f,5)}
  else if(rep.type==='month'){f=r.slice(0,8)+'01';const d=new Date(r.slice(0,7)+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);t=d.toISOString().slice(0,10)}else{f=rep.from||today();t=rep.to||today()}return{f,t}}
 function repData(){const {f,t}=range(),ids=rep.detail||(rep.emp==='all'?null:+rep.emp),list=EMP.filter(e=>!ids||e.id===ids).map(e=>{const rm={};ATT.filter(a=>a.empId===e.id).forEach(a=>rm[a.date]=a);return{e,...Calc.period(e,f,t,rm,S,today())}});return{list}}
